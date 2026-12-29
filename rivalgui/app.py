@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import functools
+import os
+from pathlib import Path
 from typing import Any
 
 import gradio as gr
@@ -10,9 +12,35 @@ import gradio as gr
 from . import canvas
 from .adapter import DeviceInfo, RivalcfgClient, Setting
 
+DEVICE_TAB = "Device"
+PROFILES_TAB = "Profiles"
+ACTIVE_PROFILE_FLAG = "--active-profile"
+
 
 def _error_text(exc: Exception) -> str:
     return f"Error: {exc}"
+
+
+def _default_slot_path() -> Path:
+    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    return Path(base) / "rivalgui" / "default_profile"
+
+
+def _load_default_slot(valid_slots: set[int], fallback: int) -> int:
+    try:
+        slot = int(_default_slot_path().read_text().strip())
+    except (OSError, ValueError):
+        return fallback
+    return slot if slot in valid_slots else fallback
+
+
+def _save_default_slot(slot: int) -> None:
+    try:
+        path = _default_slot_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(str(int(slot)))
+    except OSError:
+        pass
 
 
 def _apply_status(client: RivalcfgClient, setting: Setting, value: Any, slot: int | None = None) -> str:
@@ -23,6 +51,17 @@ def _apply_status(client: RivalcfgClient, setting: Setting, value: Any, slot: in
     msg = f"Applied {setting.flag}"
     if slot is not None:
         msg += f" (slot {slot})"
+    if out:
+        msg += f"\n{out}"
+    return msg
+
+
+def _active_profile_status(client: RivalcfgClient, setting: Setting, slot: int, label: str) -> str:
+    try:
+        out = client.apply(setting.flag, int(slot), kind=setting.kind or "range")
+    except Exception as exc:  # pragma: no cover - UI boundary
+        return _error_text(exc)
+    msg = f"{label}: slot {int(slot)}"
     if out:
         msg += f"\n{out}"
     return msg
@@ -134,11 +173,32 @@ def build_app(client: RivalcfgClient | None = None):
             if field in binary_fields:
                 setting.kind = "canvas"
 
-    global_settings = [s for s in info.settings if not s.profile_field]
+    active_profile_setting = next((s for s in info.settings if s.flag == ACTIVE_PROFILE_FLAG), None)
+    if active_profile_setting is not None and not profile_slots:
+        active_profile_setting = None
+    global_settings = [s for s in info.settings if not s.profile_field and s is not active_profile_setting]
     profile_settings = [s for s in info.settings if s.profile_field]
     firmware = client.firmware() if info.features.get("firmware") else None
-    initial_slot = profile_slots[0] if profile_slots else None
+
+    slot_by_index = {int(s["slot"]): s for s in profile_slots}
+    profile_choices = [
+        (f"{int(s.get('slot'))}: {s.get('name', '?')}", int(s.get("slot")))
+        for s in profile_slots
+    ]
+    fallback_slot = int(profile_slots[0]["slot"]) if profile_slots else 0
+    default_slot = (
+        _load_default_slot(set(slot_by_index), fallback_slot)
+        if active_profile_setting is not None
+        else fallback_slot
+    )
+    initial_slot = slot_by_index.get(default_slot) or (profile_slots[0] if profile_slots else None)
     initial_values = initial_slot.get("values", {}) if initial_slot else {}
+    selected_slot = int(initial_slot.get("slot")) if initial_slot else fallback_slot
+    app_state = {
+        "default_slot": default_slot,
+        "selected_slot": selected_slot,
+        "last_status": "",
+    }
 
     with gr.Blocks(title="rivalgui") as demo:
         header = f"# rivalgui - {info.name}"
@@ -149,9 +209,17 @@ def build_app(client: RivalcfgClient | None = None):
         profile_components: list[tuple[Setting, gr.components.Component]] = []
         profile_cache = {"data": profiles}
         slot_dropdown = None
+        default_dropdown = None
 
-        with gr.Tabs():
-            with gr.Tab("Device"):
+        with gr.Tabs() as tabs:
+            with gr.Tab(DEVICE_TAB):
+                if active_profile_setting is not None and profile_slots:
+                    default_dropdown = gr.Dropdown(
+                        choices=profile_choices,
+                        value=default_slot,
+                        label="Default active profile",
+                        info="Applied on the Device tab and when the page is closed. On the Profiles tab, the selected edit slot is made active for testing.",
+                    )
                 if not global_settings:
                     gr.Markdown("No global settings found.")
                 for setting in global_settings:
@@ -200,40 +268,102 @@ def build_app(client: RivalcfgClient | None = None):
                     )
 
             if profile_slots:
-                with gr.Tab("Profiles"):
-                    choices = [(f"{s.get('slot')}: {s.get('name', '?')}", s.get("slot")) for s in profile_slots]
+                with gr.Tab(PROFILES_TAB):
                     slot_dropdown = gr.Dropdown(
-                        choices=choices,
-                        value=initial_slot.get("slot"),
-                        label="Onboard profile slot",
+                        choices=profile_choices,
+                        value=selected_slot,
+                        label="Profile to edit (active on this tab)",
+                        info="Selecting a slot loads it and makes it the active profile for testing. Returning to the Device tab or closing the page restores the selected default profile.",
                     )
                     for setting in profile_settings:
                         control = _make_control(setting, _value_for(setting, initial_values))
                         profile_components.append((setting, control))
                     reload_btn = gr.Button("Reload selected slot from device")
 
+        def on_default_profile_change(slot):
+            slot = int(slot)
+            app_state["default_slot"] = slot
+            _save_default_slot(slot)
+            if active_profile_setting is not None:
+                status_text = _active_profile_status(client, active_profile_setting, slot, "Default active profile")
+            else:
+                status_text = f"Default profile: slot {slot}"
+            app_state["last_status"] = status_text
+            return status_text
+
         def on_slot_change(slot):
+            slot = int(slot)
+            app_state["selected_slot"] = slot
+            messages = []
+            if active_profile_setting is not None:
+                messages.append(
+                    _active_profile_status(client, active_profile_setting, slot, "Active profile (testing)")
+                )
             fresh = client.profiles()
             if fresh:
                 profile_cache["data"] = fresh
-                entries = [s for s in fresh.get("slots", []) if s.get("slot") == slot and "values" in s]
+                entries = [
+                    s for s in fresh.get("slots", [])
+                    if int(s.get("slot")) == slot and "values" in s
+                ]
                 values = entries[0].get("values", {}) if entries else {}
-                source = fresh
             else:
                 values = {}
-                source = profile_cache.get("data") or {}
-            outputs = []
-            for setting, _control in profile_components:
-                outputs.append(_value_for(setting, values))
+            outputs = [_value_for(setting, values) for setting, _control in profile_components]
             if values:
-                return (*outputs, f"Loaded slot {slot}")
-            return (*outputs, f"Unable to read slot {slot}")
+                messages.append(f"Loaded slot {slot}")
+            else:
+                messages.append(f"Unable to read slot {slot}")
+            status_text = "\n".join(m for m in messages if m)
+            app_state["last_status"] = status_text
+            return (*outputs, status_text)
 
+        def on_tab_select(evt: gr.SelectData):
+            if getattr(evt, "selected", True) is False:
+                return app_state.get("last_status", "")
+            tab = str(getattr(evt, "value", ""))
+            if active_profile_setting is None:
+                return app_state.get("last_status", "")
+            if tab == PROFILES_TAB:
+                status_text = _active_profile_status(
+                    client, active_profile_setting, int(app_state["selected_slot"]), "Active profile (testing)"
+                )
+            elif tab == DEVICE_TAB:
+                status_text = _active_profile_status(
+                    client, active_profile_setting, int(app_state["default_slot"]), "Default active profile"
+                )
+            else:
+                return app_state.get("last_status", "")
+            app_state["last_status"] = status_text
+            return status_text
+
+        def on_load():
+            if active_profile_setting is None:
+                return app_state.get("last_status", "")
+            status_text = _active_profile_status(
+                client, active_profile_setting, int(app_state["default_slot"]), "Default active profile"
+            )
+            app_state["last_status"] = status_text
+            return status_text
+
+        def on_unload():
+            if active_profile_setting is None:
+                return
+            try:
+                client.apply(active_profile_setting.flag, int(app_state["default_slot"]), kind=active_profile_setting.kind or "range")
+            except Exception:
+                pass
+
+        if default_dropdown is not None:
+            default_dropdown.input(
+                on_default_profile_change,
+                inputs=[default_dropdown],
+                outputs=[status],
+            )
         if slot_dropdown is not None:
             slot_outputs = [c for _s, c in profile_components] + [status]
             slot_dropdown.input(on_slot_change, inputs=[slot_dropdown], outputs=slot_outputs)
             reload_btn.click(on_slot_change, inputs=[slot_dropdown], outputs=slot_outputs)
-
         for setting, control in profile_components:
             if setting.kind == "range":
                 fn = functools.partial(_profile_slot_apply, client, setting)
@@ -248,6 +378,10 @@ def build_app(client: RivalcfgClient | None = None):
                 fn = functools.partial(_profile_slot_apply, client, setting)
                 control.submit(fn, inputs=[slot_dropdown, control], outputs=[status])
                 control.blur(fn, inputs=[slot_dropdown, control], outputs=[status])
+        if active_profile_setting is not None:
+            tabs.select(on_tab_select, inputs=None, outputs=[status])
+            demo.load(on_load, inputs=None, outputs=[status])
+            demo.unload(on_unload)
     return demo
 
 
@@ -264,8 +398,8 @@ def _reset_status(client: RivalcfgClient) -> str:
 
 
 def _profile_slot_apply(client: RivalcfgClient, setting: Setting, slot: int | None, value: Any) -> str:
-    return _apply_status(client, setting, value, slot=slot)
+    return _apply_status(client, setting, value, slot=int(slot) if slot is not None else None)
 
 
 def _profile_slot_editor(client: RivalcfgClient, setting: Setting, slot: int | None, value: Any) -> str:
-    return _apply_editor(client, setting, slot, value)
+    return _apply_editor(client, setting, int(slot) if slot is not None else None, value)

@@ -7,4 +7,5 @@
 - [x] **RG-5 - Onboard profile management.** When `rivalcfg --print-profile-json` is available, show profile slots with their names, select the slot to edit, load its current values, and write edits back through `rivalcfg --profile-slot N ...`. Reload button re-reads the selected slot.
 - [x] **RG-6 - LCD 1-bit canvas.** Decode the 128x32 1bpp LCD image from the selected profile into a drawing canvas (page-major, LSB-first, 512 bytes), edit it with brush/eraser, and upload the encoded bitmap live with `--lcd-image`.
 - [x] **RG-7 - Device actions.** Firmware version in the header, reset-to-defaults action, and graceful handling of no-device / CLI failure.
+- [x] **RG-9 - Active profile selection.** The Device tab selects and persists the default active profile; the Profiles tab makes the selected edit slot active for testing; returning to Device or closing/refreshing the page re-applies the default profile (via rivalcfg `--active-profile`).
 - [x] **RG-8 - Packaging, docs and tests.** `pyproject.toml`, README, unit tests for help parsing, profile JSON handling and bitmap round-trips plus a live/dry smoke check.

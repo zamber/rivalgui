@@ -22,6 +22,16 @@ The GUI needs `rivalcfg` on `PATH` (or set `RIVALCFG_BIN` to its full path).
 It works with any supported rivalcfg mouse; profile and LCD canvas tabs appear
 when the installed rivalcfg supports `--print-profile-json`.
 
+## Active profile
+
+The Device tab has a **Default active profile** selector. Changing it applies
+`rivalcfg --active-profile N` and persists the choice in
+`~/.local/state/rivalgui/default_profile`.
+
+On the Profiles tab the selected edit slot is set active for testing. Switching
+back to the Device tab, refreshing, or closing the page restores the default
+profile selected in the Device tab.
+
 ## How it works
 
 - `rivalgui/adapter.py` parses `rivalcfg --help` into setting metadata

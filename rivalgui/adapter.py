@@ -5,14 +5,11 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from typing import Any
 
-
-class RivalcfgError(RuntimeError):
-    """Raised when the rivalcfg CLI fails."""
+from .invoker import RivalcfgError, RivalcfgInvoker, build_invoker
 
 
 NAMED_COLORS = {
@@ -230,10 +227,14 @@ def parse_help(help_text: str) -> tuple[str | None, list[Setting], dict[str, boo
 
 
 class RivalcfgClient:
-    def __init__(self, command: list[str] | None = None, env: dict[str, str] | None = None, timeout: int = 30):
-        if command is None:
-            command = [os.environ.get("RIVALCFG_BIN", "rivalcfg")]
-        self.command = command
+    def __init__(
+        self,
+        command: str | list[str] | None = None,
+        env: dict[str, str] | None = None,
+        timeout: int = 30,
+        invoker: RivalcfgInvoker | None = None,
+    ):
+        self.invoker = invoker or build_invoker(command=command)
         self.env = dict(os.environ if env is None else env)
         self.timeout = timeout
 
@@ -241,22 +242,11 @@ class RivalcfgClient:
         env = self.env.copy()
         if extra_env:
             env.update(extra_env)
-        try:
-            proc = subprocess.run(
-                self.command + args,
-                capture_output=True,
-                text=True,
-                timeout=self.timeout,
-                env=env,
-            )
-        except FileNotFoundError as exc:
-            raise RivalcfgError(f"rivalcfg not found: {self.command[0]}") from exc
-        except subprocess.TimeoutExpired as exc:
-            raise RivalcfgError(f"rivalcfg timed out: {' '.join(args)}") from exc
-        if proc.returncode != 0:
-            msg = (proc.stderr or proc.stdout).strip() or f"exit status {proc.returncode}"
+        result = self.invoker.invoke(args, env, self.timeout)
+        if result.returncode != 0:
+            msg = (result.stderr or result.stdout).strip() or f"exit status {result.returncode}"
             raise RivalcfgError(msg)
-        return proc.stdout.strip()
+        return result.stdout.strip()
 
     def sniff(self) -> DeviceInfo:
         help_text = self._run(["--help"], {"COLUMNS": "240"})

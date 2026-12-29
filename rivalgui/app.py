@@ -185,6 +185,19 @@ def build_app(client: RivalcfgClient | None = None):
         (f"{int(s.get('slot'))}: {s.get('name', '?')}", int(s.get("slot")))
         for s in profile_slots
     ]
+
+    def profile_choices_with_active(active_slot):
+        if active_profile_setting is None:
+            return profile_choices
+        return [
+            (
+                f"{int(s.get('slot'))}: {s.get('name', '?')}"
+                + (" (active)" if int(s.get("slot")) == int(active_slot) else ""),
+                int(s.get("slot")),
+            )
+            for s in profile_slots
+        ]
+
     fallback_slot = int(profile_slots[0]["slot"]) if profile_slots else 0
     default_slot = (
         _load_default_slot(set(slot_by_index), fallback_slot)
@@ -211,14 +224,14 @@ def build_app(client: RivalcfgClient | None = None):
         slot_dropdown = None
         default_dropdown = None
 
-        with gr.Tabs() as tabs:
+        with gr.Tabs():
             with gr.Tab(DEVICE_TAB):
                 if active_profile_setting is not None and profile_slots:
                     default_dropdown = gr.Dropdown(
                         choices=profile_choices,
                         value=default_slot,
                         label="Default active profile",
-                        info="Applied on the Device tab and when the page is closed. On the Profiles tab, the selected edit slot is made active for testing.",
+                        info="The only control that switches the active profile on the mouse. The active profile is marked (active) in the Profiles tab selector.",
                     )
                 if not global_settings:
                     gr.Markdown("No global settings found.")
@@ -270,10 +283,10 @@ def build_app(client: RivalcfgClient | None = None):
             if profile_slots:
                 with gr.Tab(PROFILES_TAB):
                     slot_dropdown = gr.Dropdown(
-                        choices=profile_choices,
+                        choices=profile_choices_with_active(default_slot),
                         value=selected_slot,
-                        label="Profile to edit (active on this tab)",
-                        info="Selecting a slot loads it and makes it the active profile for testing. Returning to the Device tab or closing the page restores the selected default profile.",
+                        label="Profile to edit",
+                        info="Choose the onboard profile slot to edit. The currently active profile (selected on the Device tab) is marked (active).",
                     )
                     for setting in profile_settings:
                         control = _make_control(setting, _value_for(setting, initial_values))
@@ -289,16 +302,19 @@ def build_app(client: RivalcfgClient | None = None):
             else:
                 status_text = f"Default profile: slot {slot}"
             app_state["last_status"] = status_text
+            if slot_dropdown is not None:
+                return (
+                    status_text,
+                    gr.update(
+                        choices=profile_choices_with_active(slot),
+                        value=app_state["selected_slot"],
+                    ),
+                )
             return status_text
 
         def on_slot_change(slot):
             slot = int(slot)
             app_state["selected_slot"] = slot
-            messages = []
-            if active_profile_setting is not None:
-                messages.append(
-                    _active_profile_status(client, active_profile_setting, slot, "Active profile (testing)")
-                )
             fresh = client.profiles()
             if fresh:
                 profile_cache["data"] = fresh
@@ -310,32 +326,9 @@ def build_app(client: RivalcfgClient | None = None):
             else:
                 values = {}
             outputs = [_value_for(setting, values) for setting, _control in profile_components]
-            if values:
-                messages.append(f"Loaded slot {slot}")
-            else:
-                messages.append(f"Unable to read slot {slot}")
-            status_text = "\n".join(m for m in messages if m)
+            status_text = f"Loaded slot {slot}" if values else f"Unable to read slot {slot}"
             app_state["last_status"] = status_text
             return (*outputs, status_text)
-
-        def on_tab_select(evt: gr.SelectData):
-            if getattr(evt, "selected", True) is False:
-                return app_state.get("last_status", "")
-            tab = str(getattr(evt, "value", ""))
-            if active_profile_setting is None:
-                return app_state.get("last_status", "")
-            if tab == PROFILES_TAB:
-                status_text = _active_profile_status(
-                    client, active_profile_setting, int(app_state["selected_slot"]), "Active profile (testing)"
-                )
-            elif tab == DEVICE_TAB:
-                status_text = _active_profile_status(
-                    client, active_profile_setting, int(app_state["default_slot"]), "Default active profile"
-                )
-            else:
-                return app_state.get("last_status", "")
-            app_state["last_status"] = status_text
-            return status_text
 
         def on_load():
             if active_profile_setting is None:
@@ -346,19 +339,12 @@ def build_app(client: RivalcfgClient | None = None):
             app_state["last_status"] = status_text
             return status_text
 
-        def on_unload():
-            if active_profile_setting is None:
-                return
-            try:
-                client.apply(active_profile_setting.flag, int(app_state["default_slot"]), kind=active_profile_setting.kind or "range")
-            except Exception:
-                pass
-
         if default_dropdown is not None:
+            default_outputs = [status] + ([slot_dropdown] if slot_dropdown is not None else [])
             default_dropdown.input(
                 on_default_profile_change,
                 inputs=[default_dropdown],
-                outputs=[status],
+                outputs=default_outputs,
             )
         if slot_dropdown is not None:
             slot_outputs = [c for _s, c in profile_components] + [status]
@@ -379,9 +365,7 @@ def build_app(client: RivalcfgClient | None = None):
                 control.submit(fn, inputs=[slot_dropdown, control], outputs=[status])
                 control.blur(fn, inputs=[slot_dropdown, control], outputs=[status])
         if active_profile_setting is not None:
-            tabs.select(on_tab_select, inputs=None, outputs=[status])
             demo.load(on_load, inputs=None, outputs=[status])
-            demo.unload(on_unload)
     return demo
 
 

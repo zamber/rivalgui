@@ -26,11 +26,9 @@ when the installed rivalcfg supports `--print-profile-json`.
 
 The Device tab has a **Default active profile** selector. Changing it applies
 `rivalcfg --active-profile N` and persists the choice in
-`~/.local/state/rivalgui/default_profile`.
-
-On the Profiles tab the selected edit slot is set active for testing. Switching
-back to the Device tab, refreshing, or closing the page restores the default
-profile selected in the Device tab.
+`~/.local/state/rivalgui/default_profile`; the selected profile is also applied
+when the page loads. The Profiles tab's slot selector is for choosing which
+profile to edit only, and marks the currently active profile as `(active)`.
 
 ## How it works
 
